@@ -1,120 +1,53 @@
-// Import des dépendances nécessaires
+// Doit être la toute première ligne pour que toutes les variables soient disponibles partout
 require('dotenv').config();
-const TelegramBot = require('node-telegram-bot-api');
-const axios = require('axios');
-const cors = require('cors');
+
 const express = require('express');
+const { bot } = require('./src/config/bot.js');
+const { getAgentExecutor, initializeAgent } = require('./src/agent/agent.js');
 
-// Récupération des clés API depuis les variables d'environnement
-const token = process.env.TELEGRAM_BOT_TOKEN;
-const weatherApiKey = process.env.OPENWEATHERMAP_API_KEY;
-
-const isProduction = process.env.NODE_ENV === 'production';
-
-let bot;
-
-if (isProduction) {
-    // --- MODE PRODUCTION (sur Render) ---
-    console.log('🤖 Démarrage en mode Production (Webhook)...');
-    
-    const port = process.env.PORT || 3000;
-    const url = process.env.RENDER_URL;
-    
-    // On crée le bot sans option particulière
-    bot = new TelegramBot(token);
-    
-    // On configure le webhook
-    bot.setWebHook(`${url}/bot${token}`);
-
-    const app = express();
-    app.use(express.json());
-
-    app.post(`/bot${token}`, (req, res) => {
-        bot.processUpdate(req.body);
-        res.sendStatus(200);
-    });
-
-    app.listen(port, () => {
-        console.log(`🚀 Serveur démarré sur le port ${port}`);
-    });
-
-} else {
-    // --- MODE DÉVELOPPEMENT (sur notre PC) ---
-    console.log('🤖 Démarrage en mode Développement (Polling)...');
-    
-    // On crée le bot avec l'option "polling: true"
-    bot = new TelegramBot(token, { polling: true });
-}
-
-// Dictionnaire pour mapper les conditions météo à des emojis
-const weatherEmojis = {
-    'Clear': '☀️',
-    'Clouds': '☁️',
-    'Rain': '🌧️',
-    'Drizzle': '🌦️',
-    'Thunderstorm': '⛈️',
-    'Snow': '❄️',
-    'Mist': '🌫️'
-};
-
-// Le bot écoute tous les messages entrants
+// La logique du bot reste ici, mais elle utilise les modules importés
 bot.on('message', async (msg) => {
     const chatId = msg.chat.id;
     const userInput = msg.text;
 
-    console.log(`Message reçu de ${msg.from.first_name}: "${userInput}"`);
-    
-    // Liste de patterns pour extraire la ville
-    const patterns = [
-        /m[ée]t[ée]o\s*(?:à|de)?\s*([a-zA-ZÀ-ÿ\s\-']+)/i,
-        /quelle est la m[ée]t[ée]o\s*(?:à|de)?\s*([a-zA-ZÀ-ÿ\s\-']+)/i
-    ];
+    if (!userInput) return;
 
-    let city = null;
-    for (const pattern of patterns) {
-        const match = userInput.match(pattern);
-        if (match && match[1]) {
-            city = match[1].trim();
-            break;
-        }
-    }
-    // Si aucun pattern ne correspond, tenter de prendre le message comme nom de ville
-    if (!city && /^[a-zA-ZÀ-ÿ\s\-']{2,}$/.test(userInput)) {
-        city = userInput;
-    }
-
-    if (!city) {
-        bot.sendMessage(chatId, "Désolé, je ne comprends pas votre demande. Essayez par exemple : 'météo Paris', 'météo à Lyon' ou simplement le nom de la ville.");
-        return;
-    }
-
-    // Construction de l'URL pour l'API OpenWeatherMap
-    const apiUrl = `https://api.openweathermap.org/data/2.5/weather?q=${encodeURIComponent(city)}&appid=${weatherApiKey}&units=metric&lang=fr`;
+    console.log(`[${chatId}] Message reçu: "${userInput}"`);
+    bot.sendChatAction(chatId, 'typing');
 
     try {
-        // Appel à l'API météo
-        const response = await axios.get(apiUrl);
-        const data = response.data;
-
-        // Extraction des informations utiles
-        const cityName = data.name;
-        const temperature = data.main.temp;
-        const weatherDescription = data.weather[0].description;
-        const weatherMain = data.weather[0].main;
-
-        // Choix de l'émoji en fonction de la météo
-        const emoji = weatherEmojis[weatherMain] || '🌍'; // Emoji par défaut si la condition n'est pas trouvée
-
-        // Formatage de la réponse finale
-        const reply = `${emoji} Il fait actuellement ${Math.round(temperature)} °C à ${cityName} avec un ciel ${weatherDescription}.`;
-
-        // Envoi de la réponse à l'utilisateur
-        bot.sendMessage(chatId, reply);
-        console.log(`Réponse envoyée pour ${cityName}.`);
-        console.log(weatherMain, temperature, weatherDescription);
-
+        let agentExecutor = getAgentExecutor();
+        if (!agentExecutor) {
+            console.log("Agent non initialisé, tentative d'initialisation...");
+            agentExecutor = await initializeAgent();
+        }
+        
+        const result = await agentExecutor.invoke({ input: userInput });
+        bot.sendMessage(chatId, result.output);
+        console.log(`[${chatId}] Réponse envoyée: "${result.output}"`);
     } catch (error) {
-        console.error("Erreur lors de l'appel à l'API météo:", error.response?.data?.message || error.message);
-        bot.sendMessage(chatId, `Désolé, je n'ai pas pu récupérer la météo pour "${city}". Vérifiez que le nom de la ville est correct.`);
+        console.error("Erreur détaillée de l'exécuteur d'agent:", error);
+        console.error("Stack trace:", error.stack);
+        bot.sendMessage(chatId, "Désolé, une erreur est survenue lors du traitement de votre demande.");
     }
 });
+
+// La partie serveur Express est gérée ici, uniquement si on est en production
+if (process.env.NODE_ENV === 'production') {
+    const app = express();
+    const port = process.env.PORT || 3000;
+    
+    app.use(express.json());
+    
+    // Le endpoint du webhook
+    app.post(`/bot${process.env.TELEGRAM_BOT_TOKEN}`, (req, res) => {
+        bot.processUpdate(req.body);
+        res.sendStatus(200);
+    });
+    
+    app.listen(port, () => {
+        console.log(`🚀 Serveur Express écoutant sur le port ${port}`);
+    });
+}
+
+console.log("✅ Application bot entièrement initialisée.");

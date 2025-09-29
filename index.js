@@ -44,6 +44,10 @@ if (process.env.NODE_ENV === 'production') {
         bot.processUpdate(req.body);
         res.sendStatus(200);
     });
+
+    app.all(/.*/, (req, res) => {
+        return res.status(404).json({ message: "Not found" });
+    });
     
     app.listen(port, () => {
         console.log(`🚀 Serveur Express écoutant sur le port ${port}`);
